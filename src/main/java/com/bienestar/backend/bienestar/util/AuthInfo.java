@@ -1,6 +1,7 @@
 package com.bienestar.backend.bienestar.util;
 
-public record AuthInfo(String rol, Long userId) {
-  public boolean isCliente() { return "CLIENTE".equalsIgnoreCase(rol); }
-  public boolean isRecep() { return "RECEPCIONISTA".equalsIgnoreCase(rol); }
+public record AuthInfo(Long userId, String role) {
+  public boolean isCliente() { return "CLIENTE".equalsIgnoreCase(role); }
+  public boolean isRecep()   { return "RECEPCIONISTA".equalsIgnoreCase(role); }
+  public boolean isAdmin()   { return "ADMIN".equalsIgnoreCase(role); }
 }

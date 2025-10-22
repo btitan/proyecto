@@ -1,227 +1,251 @@
 package com.bienestar.backend.bienestar.controller;
 
-import com.bienestar.backend.bienestar.dto.CitaRequestDTO;
-import com.bienestar.backend.bienestar.dto.CitaViewDTO;
 import com.bienestar.backend.bienestar.model.Cita;
+import com.bienestar.backend.bienestar.model.Cita.Estado;
 import com.bienestar.backend.bienestar.model.Cliente;
+import com.bienestar.backend.bienestar.model.Servicio;
 import com.bienestar.backend.bienestar.repository.CitaRepository;
 import com.bienestar.backend.bienestar.repository.ClienteRepository;
+import com.bienestar.backend.bienestar.repository.ServicioRepository;
 import com.bienestar.backend.bienestar.util.AuthInfo;
 import com.bienestar.backend.bienestar.util.AuthUtil;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.LocalDateTime;
+import java.math.BigDecimal;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.function.Function;
 
 @RestController
 @RequestMapping("/api/citas")
-@CrossOrigin(origins = "*")
+@CrossOrigin
 public class CitaController {
 
-  private final CitaRepository citaRepo;
-  private final ClienteRepository clienteRepo;
+  private final CitaRepository repo;
+  private final ClienteRepository clientes;
+  private final ServicioRepository servicios;
 
-  /** Cupo máximo por franja (±30 min). Se puede ajustar en runtime si lo deseas. */
-  private int maxConcurrentes = 3;
-
-  public CitaController(CitaRepository citaRepo, ClienteRepository clienteRepo) {
-    this.citaRepo = citaRepo;
-    this.clienteRepo = clienteRepo;
+  public CitaController(CitaRepository repo, ClienteRepository clientes, ServicioRepository servicios) {
+    this.repo = repo;
+    this.clientes = clientes;
+    this.servicios = servicios;
   }
 
-  // ==========================================================================
-  // LISTAR (DTO) — Cliente ve solo las suyas; Recepcionista ve todas o filtra
-  // ==========================================================================
+  /* Horario de atención 08:00–17:00 y antelación mínima 2h */
+  private static final Duration ANTELACION_MIN = Duration.ofHours(2);
+  private static final LocalTime HORA_INICIO = LocalTime.of(8, 0);
+  private static final LocalTime HORA_FIN = LocalTime.of(17, 0);
+
+  /* ===== DTOs ===== */
+  public static class NuevaCitaReq {
+    public Long clienteId;        // opcional si CLIENTE (se toma de auth)
+    public String servicio;       // clave
+    public String fechaHora;      // ISO_LOCAL_DATE_TIME
+    public String notas;
+  }
+  public static class ReprogramarReq { public String nuevaFechaHora; }
+  public static class RechazoReq { public String motivo; }
+
+  public record CitaView(
+      Long id, Long clienteId, String clienteNombre,
+      String servicio, String estado, String fechaHora, String notas, BigDecimal precioQ
+  ) {
+    public static CitaView of(Cita c) {
+      return new CitaView(
+          c.getId(),
+          c.getCliente() != null ? c.getCliente().getId() : null,
+          c.getCliente() != null ? c.getCliente().getNombreCompleto() : null,
+          c.getServicio(),
+          c.getEstado() == null ? null : c.getEstado().name(),
+          c.getFechaHora() == null ? null : c.getFechaHora().toString(),
+          c.getNotas(),
+          c.getPrecioQ()
+      );
+    }
+  }
+
+  /* ===== Listar ===== */
   @GetMapping
-  public ResponseEntity<?> listar(
-      HttpServletRequest request,
-      @RequestParam(required = false) Long clienteId
-  ) {
-    AuthInfo ai = AuthUtil.from(request);
+  public ResponseEntity<?> listar(HttpServletRequest req) {
+    AuthInfo ai = AuthUtil.from(req);
+    if (ai == null) return ResponseEntity.status(401).body(Map.of("error", "No autenticado"));
 
-    // Mapeo entidad -> DTO de vista (texto ISO para fecha)
-    Function<Cita, CitaViewDTO> map = c -> new CitaViewDTO(
-        c.getId(),
-        c.getServicio(),
-        c.getFechaHora().toString(),
-        c.getEstado().name(),
-        c.getCliente().getId(),
-        c.getCliente().getNombreCompleto()
+    List<Cita> lista = (ai.isAdmin() || ai.isRecep())
+        ? repo.findAllByOrderByFechaHoraAsc()
+        : repo.findByClienteIdOrderByFechaHoraAsc(ai.userId());
+
+    return ResponseEntity.ok(lista.stream().map(CitaView::of).toList());
+  }
+
+  /* ===== Crear (cliente -> PENDIENTE; recep/admin -> CONFIRMADA) ===== */
+  @PostMapping
+  public ResponseEntity<?> crear(HttpServletRequest req, @Valid @RequestBody NuevaCitaReq body) {
+    AuthInfo ai = AuthUtil.from(req);
+    if (ai == null) return ResponseEntity.status(401).body(Map.of("error", "No autenticado"));
+
+    Long clienteId = (body.clienteId != null) ? body.clienteId : ai.userId();
+    Cliente cli = clientes.findById(clienteId).orElse(null);
+    if (cli == null) return ResponseEntity.badRequest().body(Map.of("error", "Cliente inválido"));
+
+    if (body.servicio == null || body.servicio.isBlank())
+      return ResponseEntity.badRequest().body(Map.of("error", "Servicio requerido"));
+    Servicio serv = servicios.findByClaveIgnoreCase(body.servicio).orElse(null);
+    if (serv == null || !serv.isActivo())
+      return ResponseEntity.badRequest().body(Map.of("error", "Servicio inválido"));
+
+    LocalDateTime fh = parseFecha(body.fechaHora);
+    if (fh == null) return ResponseEntity.badRequest().body(Map.of("error", "Fecha inválida"));
+
+    String viol = validarReglasCreacion(cli.getId(), serv, fh, null); // excluirId = null (es nueva)
+    if (viol != null) return ResponseEntity.badRequest().body(Map.of("error", viol));
+
+    Cita c = new Cita();
+    c.setCliente(cli);
+    c.setServicio(serv.getClave());
+    c.setFechaHora(fh);
+    c.setNotas(body.notas);
+    // precio desde el servicio (si tu Cita.precioQ es BigDecimal y Servicio.precioQ también)
+    if (serv.getPrecioQ() != null) c.setPrecioQ(serv.getPrecioQ());
+
+    c.setEstado(ai.isAdmin() || ai.isRecep() ? Estado.CONFIRMADA : Estado.PENDIENTE);
+
+    repo.save(c);
+    return ResponseEntity.ok(CitaView.of(c));
+  }
+
+  /* ===== Aceptar (Recep/Admin) ===== */
+  @PostMapping("/{id}/aceptar")
+  public ResponseEntity<?> aceptar(HttpServletRequest req, @PathVariable Long id) {
+    AuthInfo ai = AuthUtil.from(req);
+    if (ai == null || !(ai.isAdmin() || ai.isRecep()))
+      return ResponseEntity.status(403).body(Map.of("error", "No autorizado"));
+
+    Cita c = repo.findById(id).orElse(null);
+    if (c == null) return ResponseEntity.status(404).body(Map.of("error", "Cita no encontrada"));
+    if (c.getEstado() != Estado.PENDIENTE)
+      return ResponseEntity.badRequest().body(Map.of("error", "Solo PENDIENTE puede aceptarse"));
+
+    Servicio serv = servicios.findByClaveIgnoreCase(c.getServicio()).orElse(null);
+    String viol = validarReglasCreacion(c.getCliente().getId(), serv, c.getFechaHora(), c.getId());
+    if (viol != null) return ResponseEntity.badRequest().body(Map.of("error", viol));
+
+    c.setEstado(Estado.CONFIRMADA);
+    repo.save(c);
+    return ResponseEntity.ok(CitaView.of(c));
+  }
+
+  /* ===== Rechazar (Recep/Admin) ===== */
+  @PostMapping("/{id}/rechazar")
+  public ResponseEntity<?> rechazar(HttpServletRequest req, @PathVariable Long id, @RequestBody RechazoReq body) {
+    AuthInfo ai = AuthUtil.from(req);
+    if (ai == null || !(ai.isAdmin() || ai.isRecep()))
+      return ResponseEntity.status(403).body(Map.of("error", "No autorizado"));
+
+    Cita c = repo.findById(id).orElse(null);
+    if (c == null) return ResponseEntity.status(404).body(Map.of("error", "Cita no encontrada"));
+    if (c.getEstado() != Estado.PENDIENTE)
+      return ResponseEntity.badRequest().body(Map.of("error", "Solo PENDIENTE puede rechazarse"));
+
+    c.setEstado(Estado.RECHAZADA);
+    // si tienes campo motivo en Cita, setéalo aquí (ej. c.setMotivoRechazo(...))
+    repo.save(c);
+    return ResponseEntity.ok(CitaView.of(c));
+  }
+
+  /* ===== Cancelar (cliente propia o recep/admin) ===== */
+  @PutMapping("/{id}/cancelar")
+  public ResponseEntity<?> cancelar(HttpServletRequest req, @PathVariable Long id) {
+    AuthInfo ai = AuthUtil.from(req);
+    if (ai == null) return ResponseEntity.status(401).body(Map.of("error", "No autenticado"));
+
+    Cita c = repo.findById(id).orElse(null);
+    if (c == null) return ResponseEntity.status(404).body(Map.of("error", "Cita no encontrada"));
+
+    boolean esPropia = c.getCliente() != null && c.getCliente().getId().equals(ai.userId());
+    if (!(ai.isAdmin() || ai.isRecep() || esPropia))
+      return ResponseEntity.status(403).body(Map.of("error", "No autorizado"));
+
+    if (c.getEstado() == Estado.CONFIRMADA || c.getEstado() == Estado.FACTURADA)
+      return ResponseEntity.badRequest().body(Map.of("error", "No se puede cancelar una cita atendida o facturada"));
+
+    c.setEstado(Estado.CANCELADA);
+    repo.save(c);
+    return ResponseEntity.ok(CitaView.of(c));
+  }
+
+  /* ===== Reprogramar (Recep/Admin) ===== */
+  @PutMapping("/{id}/reprogramar")
+  public ResponseEntity<?> reprogramar(HttpServletRequest req, @PathVariable Long id, @RequestBody ReprogramarReq body) {
+    AuthInfo ai = AuthUtil.from(req);
+    if (ai == null || !(ai.isAdmin() || ai.isRecep()))
+      return ResponseEntity.status(403).body(Map.of("error", "No autorizado"));
+
+    Cita c = repo.findById(id).orElse(null);
+    if (c == null) return ResponseEntity.status(404).body(Map.of("error", "Cita no encontrada"));
+
+    // Estados que NO permites reprogramar (ajústalo a tu lógica)
+    if (c.getEstado() == Estado.CANCELADA || c.getEstado() == Estado.RECHAZADA || c.getEstado() == Estado.FACTURADA)
+      return ResponseEntity.badRequest().body(Map.of("error", "No se puede reprogramar en el estado actual"));
+
+    LocalDateTime nueva = parseFecha(body.nuevaFechaHora);
+    if (nueva == null) return ResponseEntity.badRequest().body(Map.of("error", "Fecha inválida"));
+
+    Servicio serv = servicios.findByClaveIgnoreCase(c.getServicio()).orElse(null);
+    String viol = validarReglasCreacion(c.getCliente().getId(), serv, nueva, c.getId()); // excluir su propio id
+    if (viol != null) return ResponseEntity.badRequest().body(Map.of("error", viol));
+
+    c.setFechaHora(nueva);
+    repo.save(c);
+    return ResponseEntity.ok(CitaView.of(c));
+  }
+
+  /* ===== Util ===== */
+  private LocalDateTime parseFecha(String s) {
+    if (s == null) return null;
+    try {
+      return LocalDateTime.parse(s, DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /**
+   * Valida reglas para crear/reprogramar/aceptar.
+   * @param excluirCitaId si no es null, ignora ese id al comprobar solapamiento (para aceptar/reprogramar).
+   */
+  private String validarReglasCreacion(Long clienteId, Servicio serv, LocalDateTime fechaHora, Long excluirCitaId) {
+    if (serv == null || !serv.isActivo()) return "Servicio inválido";
+
+    // Antelación mínima
+    if (Duration.between(LocalDateTime.now(), fechaHora).compareTo(ANTELACION_MIN) < 0)
+      return "No se permiten citas con menos de 2 horas de antelación.";
+
+    // Horario
+    LocalTime t = fechaHora.toLocalTime();
+    if (t.isBefore(HORA_INICIO) || t.isAfter(HORA_FIN))
+      return "Horario fuera de atención. Elige otra fecha.";
+
+    // Máximo 3 PENDIENTES (sólo relevante al CREAR; dejarlo aquí no afecta aceptar/reprogramar)
+    int pendientes = repo.countByClienteIdAndEstado(clienteId, Estado.PENDIENTE);
+    if (pendientes >= 3) return "Límite de solicitudes simultáneas alcanzado (máx. 3 pendientes).";
+
+    // Cupo por franja (CONFIRMADA o ATENDIDA)
+    int ocupadas = repo.countEnFranjaEstados(serv.getClave(), fechaHora, Estado.CONFIRMADA, Estado.ATENDIDA);
+    int max = 1;
+    if (serv.getMaxConcurrentes() != null && serv.getMaxConcurrentes() > 0) max = serv.getMaxConcurrentes();
+    if (ocupadas >= max) return "Cupo completo para este servicio en el horario seleccionado. Elige otro horario.";
+
+    // Solapamiento del MISMO cliente en el MISMO minuto (excluyendo la MISMA cita si corresponde)
+    boolean solapa = repo.existeSolapamientoExcepto(
+        clienteId, fechaHora, Estado.CANCELADA, Estado.RECHAZADA, excluirCitaId
     );
+    if (solapa) return "El horario no está disponible. Por favor elige otra hora.";
 
-    if (ai.isCliente()) {
-      if (ai.userId() == null)
-        return ResponseEntity.status(401).body(Map.of("error", "No autorizado"));
-      var cli = clienteRepo.findById(ai.userId()).orElse(null);
-      if (cli == null)
-        return ResponseEntity.status(401).body(Map.of("error", "No autorizado"));
-
-      var list = citaRepo
-          .findByClienteAndEstadoIn(cli, List.of(Cita.Estado.PENDIENTE, Cita.Estado.CONFIRMADA))
-          .stream().map(map).toList();
-
-      return ResponseEntity.ok(list);
-    }
-
-    if (ai.isRecep()) {
-      List<Cita> base;
-      if (clienteId != null) {
-        var cli = clienteRepo.findById(clienteId).orElse(null);
-        if (cli == null)
-          return ResponseEntity.badRequest().body(Map.of("error", "Cliente inválido"));
-        base = citaRepo.findByClienteAndEstadoIn(
-            cli, List.of(Cita.Estado.PENDIENTE, Cita.Estado.CONFIRMADA)
-        );
-      } else {
-        base = citaRepo.findAll();
-      }
-      var list = base.stream().map(map).toList();
-      return ResponseEntity.ok(list);
-    }
-
-    return ResponseEntity.status(401).body(Map.of("error", "No autorizado"));
-  }
-
-  // ==========================================================================
-  // CREAR — Cliente solo para sí mismo; Recepcionista para cualquiera
-  // ==========================================================================
-  @PostMapping("/nueva")
-  public ResponseEntity<?> crearCita(
-      HttpServletRequest request,
-      @RequestBody CitaRequestDTO dto
-  ) {
-    AuthInfo ai = AuthUtil.from(request);
-
-    // Si es cliente, forzamos su propio ID (ignora lo que venga en el body)
-    if (ai.isCliente()) {
-      if (ai.userId() == null)
-        return ResponseEntity.status(401).body(Map.of("error", "No autorizado"));
-      dto.setClienteId(ai.userId());
-    }
-
-    // Validar cliente
-    Optional<Cliente> optCliente = clienteRepo.findById(dto.getClienteId());
-    if (optCliente.isEmpty())
-      return ResponseEntity.badRequest().body(Map.of("error", "Cliente inválido"));
-    Cliente cliente = optCliente.get();
-
-    // Reglas de negocio
-    LocalDateTime ahora = LocalDateTime.now();
-    LocalDateTime fechaHora = dto.getFechaHora();
-    if (fechaHora.isBefore(ahora.plusHours(2)))
-      return ResponseEntity.badRequest().body(Map.of("error",
-          "No se permiten citas con menos de 2 horas de antelación."));
-
-    var pendientes = citaRepo.findByClienteAndEstadoIn(
-        cliente, List.of(Cita.Estado.PENDIENTE, Cita.Estado.CONFIRMADA)
-    );
-    if (pendientes.size() >= 3)
-      return ResponseEntity.badRequest().body(Map.of("error",
-          "El cliente ya tiene 3 citas pendientes."));
-
-    // Cupo por franja ±30 min para el mismo servicio
-    LocalDateTime inicioFranja = fechaHora.minusMinutes(30);
-    LocalDateTime finFranja = fechaHora.plusMinutes(30);
-    var existentes = citaRepo.findCitasPorServicioYFranja(dto.getServicio(), inicioFranja, finFranja);
-    if (existentes.size() >= maxConcurrentes)
-      return ResponseEntity.badRequest().body(Map.of("error",
-          "Cupo completo para este servicio en el horario seleccionado."));
-
-    // Horario laboral 08:00–18:00
-    int h = fechaHora.getHour();
-    if (h < 8 || h >= 18)
-      return ResponseEntity.badRequest().body(Map.of("error",
-          "Horario fuera de atención. Elige otra fecha."));
-
-    // Crear cita
-    Cita cita = new Cita();
-    cita.setCliente(cliente);
-    cita.setServicio(dto.getServicio());
-    cita.setFechaHora(fechaHora);
-    cita.setNotas(dto.getNotas());
-    cita.setEstado(Cita.Estado.CONFIRMADA);
-
-    citaRepo.save(cita);
-
-    return ResponseEntity.ok(Map.of("mensaje",
-        "Cita programada con éxito para " + fechaHora));
-  }
-
-  // ==========================================================================
-  // CANCELAR — Cliente solo las suyas; Recepcionista cualquiera
-  // ==========================================================================
-  @PostMapping("/{id}/cancelar")
-  public ResponseEntity<?> cancelar(
-      HttpServletRequest request,
-      @PathVariable Long id
-  ) {
-    AuthInfo ai = AuthUtil.from(request);
-    var cita = citaRepo.findById(id).orElse(null);
-    if (cita == null) return ResponseEntity.notFound().build();
-
-    if (ai.isCliente()) {
-      if (ai.userId() == null || !Objects.equals(cita.getCliente().getId(), ai.userId()))
-        return ResponseEntity.status(403).body(Map.of("error", "No puedes cancelar esta cita."));
-    } else if (!ai.isRecep()) {
-      return ResponseEntity.status(401).body(Map.of("error", "No autorizado"));
-    }
-
-    if (cita.getEstado() == Cita.Estado.CANCELADA)
-      return ResponseEntity.badRequest().body(Map.of("error", "La cita ya está cancelada."));
-
-    cita.setEstado(Cita.Estado.CANCELADA);
-    citaRepo.save(cita);
-    return ResponseEntity.ok(Map.of("mensaje", "Cita cancelada"));
-  }
-
-  // ==========================================================================
-  // REPROGRAMAR — Solo recepcionista
-  // ==========================================================================
-  public static record ReprogReq(LocalDateTime fechaHora, String notas) {}
-
-  @PostMapping("/{id}/reprogramar")
-  public ResponseEntity<?> reprogramar(
-      HttpServletRequest request,
-      @PathVariable Long id,
-      @RequestBody ReprogReq req
-  ) {
-    AuthInfo ai = AuthUtil.from(request);
-    if (!ai.isRecep())
-      return ResponseEntity.status(401).body(Map.of("error", "Solo recepcionista puede reprogramar."));
-
-    var cita = citaRepo.findById(id).orElse(null);
-    if (cita == null) return ResponseEntity.notFound().build();
-
-    LocalDateTime nueva = req.fechaHora();
-    if (nueva == null)
-      return ResponseEntity.badRequest().body(Map.of("error", "Fecha/hora inválida."));
-
-    if (nueva.isBefore(LocalDateTime.now().plusHours(2)))
-      return ResponseEntity.badRequest().body(Map.of("error",
-          "No se permiten citas con menos de 2 horas de antelación."));
-
-    // Validación de cupo por franja y horario laboral
-    LocalDateTime inicio = nueva.minusMinutes(30);
-    LocalDateTime fin = nueva.plusMinutes(30);
-    var existentes = citaRepo.findCitasPorServicioYFranja(cita.getServicio(), inicio, fin);
-    // no contarse a sí misma
-    existentes.removeIf(c -> Objects.equals(c.getId(), cita.getId()));
-    if (existentes.size() >= maxConcurrentes)
-      return ResponseEntity.badRequest().body(Map.of("error", "Cupo completo en la nueva hora."));
-
-    int h = nueva.getHour();
-    if (h < 8 || h >= 18)
-      return ResponseEntity.badRequest().body(Map.of("error", "Horario fuera de atención."));
-
-    // Aplicar cambios
-    cita.setFechaHora(nueva);
-    if (req.notas() != null) cita.setNotas(req.notas());
-    citaRepo.save(cita);
-
-    return ResponseEntity.ok(Map.of("mensaje", "Cita reprogramada a " + nueva));
+    return null;
   }
 }

@@ -1,15 +1,14 @@
 // src/api.js
-export function authHeaders() {
-  const raw = localStorage.getItem('auth')
-  if (!raw) return {}
+export function readAuth() {
   try {
-    const a = JSON.parse(raw)
-    return {
-      'X-Role': a.rol,
-      'X-UserId': String(a.id)
-    }
-  } catch {
-    return {}
-  }
-  
+    const a = JSON.parse(localStorage.getItem('auth') || 'null')
+    if (a && a.id && a.rol) return a
+  } catch {}
+  return null
 }
+
+export function authHeaders(extra = {}) {
+  const a = readAuth()
+  return a ? { ...extra, 'X-Role': a.rol, 'X-UserId': String(a.id) } : { ...extra }
+}
+

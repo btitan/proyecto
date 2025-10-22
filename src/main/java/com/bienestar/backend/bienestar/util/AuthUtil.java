@@ -4,10 +4,15 @@ import jakarta.servlet.http.HttpServletRequest;
 
 public class AuthUtil {
   public static AuthInfo from(HttpServletRequest req) {
-    String rol = req.getHeader("X-Role");
-    String userId = req.getHeader("X-UserId");
-    Long uid = null;
-    try { uid = (userId == null) ? null : Long.valueOf(userId); } catch (Exception ignored) {}
-    return new AuthInfo(rol, uid);
+    if (req == null) return null;
+    String role = req.getHeader("X-Role");
+    String idStr = req.getHeader("X-UserId");
+    if (role == null || idStr == null) return null;
+    try {
+      Long id = Long.valueOf(idStr);
+      return new AuthInfo(id, role);
+    } catch (NumberFormatException e) {
+      return null;
+    }
   }
 }

@@ -1,38 +1,39 @@
 package com.bienestar.backend.bienestar.controller;
 
-import com.bienestar.backend.bienestar.dto.LoginDTOs.LoginReq;
-import com.bienestar.backend.bienestar.dto.LoginDTOs.LoginRes;
 import com.bienestar.backend.bienestar.model.Cliente;
 import com.bienestar.backend.bienestar.repository.ClienteRepository;
-
-import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.crypto.bcrypt.BCrypt;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.Map;
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/auth")
-@CrossOrigin(origins = "*")
+@CrossOrigin
 public class AuthController {
 
   private final ClienteRepository repo;
-  private final PasswordEncoder passwordEncoder;
+  public AuthController(ClienteRepository repo){ this.repo = repo; }
 
-  public AuthController(ClienteRepository repo, PasswordEncoder pe) {
-    this.repo = repo; this.passwordEncoder = pe;
-  }
+  public static class LoginReq { public String email; public String password; }
 
+  // >>> ESTA ES LA RUTA QUE TU FRONT ESTÁ LLAMANDO <<<
   @PostMapping("/login")
-  public ResponseEntity<?> login(@Valid @RequestBody LoginReq req) {
-    Cliente c = repo.findByEmail(req.getEmail()).orElse(null);
-    if (c == null) return ResponseEntity.status(401).body(Map.of("error","Credenciales inválidas"));
-    if (!passwordEncoder.matches(req.getPassword(), c.getPassword()))
-      return ResponseEntity.status(401).body(Map.of("error","Credenciales inválidas"));
+  public ResponseEntity<?> login(@RequestBody LoginReq body) {
+    if (body == null || body.email == null || body.password == null)
+      return ResponseEntity.badRequest().body(Map.of("error","Credenciales inválidas"));
 
-    String token = UUID.randomUUID().toString(); // demo
-    return ResponseEntity.ok(new LoginRes(true, c.getId(), c.getNombreCompleto(), c.getEmail(), token, c.getRol().name()));
+    var opt = repo.findByEmailIgnoreCase(body.email);
+    if (opt.isEmpty() || !BCrypt.checkpw(body.password, opt.get().getPassword()))
+      return ResponseEntity.status(401).body(Map.of("error","Email o contraseña incorrectos"));
+
+    Cliente c = opt.get();
+    return ResponseEntity.ok(Map.of(
+      "id", c.getId(),
+      "nombre", c.getNombreCompleto(),
+      "email", c.getEmail(),
+      "rol", c.getRol().name()
+    ));
   }
 }

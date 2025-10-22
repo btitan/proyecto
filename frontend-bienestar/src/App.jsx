@@ -1,32 +1,35 @@
-import React, { useEffect, useState } from 'react'
+import React from 'react'
+import { readAuth } from './api'
 
-export default function App(){
-  const [auth, setAuth] = useState(null)
-
-  useEffect(() => {
-    const raw = localStorage.getItem('auth')
-    if (!raw) { window.location.href = '/'; return }
-    setAuth(JSON.parse(raw))
-  }, [])
-
-  if (!auth) return null
+export default function App() {
+  const auth = readAuth()              // <-- lectura síncrona
+  if (!auth) {                         // <-- si no hay sesión, redirige
+    window.location.replace('/')
+    return null
+  }
 
   return (
-    <div style={{ padding:20 }}>
-      <h1>Bienvenido, {auth.nombre}</h1>
-      <p>Rol: <b>{auth.rol}</b></p>
+    <div style={{ padding:20, fontFamily:'sans-serif' }}>
+      <header style={{ display:'flex', justifyContent:'space-between', alignItems:'center' }}>
+        <h1>Bienestar — Panel</h1>
+        <div style={{ display:'flex', gap:8 }}>
+          <span>👋 {auth.nombre} ({auth.rol})</span>
+          <button onClick={()=>window.location.assign('/agenda')}>Nueva Cita</button>
+          <button onClick={()=>window.location.assign('/citas')}>Ver Citas</button>
+          {auth.rol === 'ADMIN' && (
+            <button onClick={()=>window.location.assign('/admin')}>Admin</button>
+          )}
+          <button onClick={()=>{
+            localStorage.removeItem('auth')
+            window.location.replace('/')
+          }}>Salir</button>
+        </div>
+      </header>
 
-      <button onClick={()=>window.location.href='/agenda'}>Agendar Cita</button>
-      <button onClick={()=>window.location.href='/citas'}>Ver Citas</button>
-
-      {auth.rol === 'RECEPCIONISTA' && (
-        <button onClick={()=>window.location.href='/register'}>Registrar Cliente</button>
-      )}
-
-      <button onClick={()=>{
-        localStorage.removeItem('auth')
-        window.location.href='/'
-      }}>Cerrar Sesión</button>
+      <div style={{ marginTop:40, textAlign:'center' }}>
+        <h2>Bienvenido</h2>
+        <p>Usa el menú para navegar.</p>
+      </div>
     </div>
   )
 }

@@ -1,65 +1,70 @@
-import { useState } from 'react'
+import React, { useState } from 'react';
 
 export default function LoginPage() {
-  const [showForm, setShowForm] = useState(true)  // login visible al entrar
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
 
-  const goToRegister = () => { window.location.href = '/register' }
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
 
-  const doLogin = async (e) => {
-    e.preventDefault()
-    setError(null); setLoading(true)
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type':'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
-      })
-      const ct = res.headers.get('content-type') || ''
-      const data = ct.includes('application/json') ? await res.json() : await res.text()
-      if (!res.ok) throw new Error(typeof data==='string' ? data : (data.error || `HTTP ${res.status}`))
+      });
 
-      // Guarda sesión simple y redirige al "app"
-      localStorage.setItem('auth', JSON.stringify(data))
-      window.location.href = '/app'
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) throw new Error(data.error || 'Error al iniciar sesión');
+
+      // Guardar los datos del usuario en localStorage
+      localStorage.setItem('auth', JSON.stringify(data));
+
+      // Redirigir según el rol
+      if (data.rol === 'ADMIN') window.location.assign('/admin');
+      else window.location.assign('/app');
+
     } catch (err) {
-      setError(err.message)
+      setError(err.message);
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }
+  };
 
   return (
-    <div style={{ maxWidth: 420, margin: '40px auto', fontFamily: 'sans-serif' }}>
-      <h1 style={{ marginBottom: 16 }}>Sistema Bienestar</h1>
+    <div style={{ maxWidth: 400, margin: 'auto', textAlign: 'center', paddingTop: 60 }}>
+      <h1>Bienestar — Iniciar sesión</h1>
+      <form onSubmit={handleLogin} style={{ display: 'grid', gap: 10 }}>
+        <label>Email</label>
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          required
+        />
+        <label>Contraseña</label>
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          required
+        />
+        <button type="submit" disabled={loading}>
+          {loading ? 'Entrando...' : 'Entrar'}
+        </button>
+      </form>
 
-      {/* Botonera superior */}
-      <div style={{ display:'flex', gap: 8, marginBottom: 16 }}>
-        <button onClick={() => setShowForm(true)}>Iniciar sesión</button>
-        <button onClick={goToRegister}>Crear usuario</button>
-      </div>
+      {error && <p style={{ color: 'crimson' }}>{error}</p>}
 
-      {/* Login form (visible por defecto) */}
-      {showForm && (
-        <div style={{ border:'1px solid #ddd', borderRadius:8, padding:16 }}>
-          <h2>Iniciar sesión</h2>
-          <form onSubmit={doLogin}>
-            <div style={{ marginBottom: 8 }}>
-              <label>Email</label><br/>
-              <input type="email" value={email} onChange={e=>setEmail(e.target.value)} required style={{ width:'100%' }}/>
-            </div>
-            <div style={{ marginBottom: 8 }}>
-              <label>Contraseña</label><br/>
-              <input type="password" value={password} onChange={e=>setPassword(e.target.value)} required style={{ width:'100%' }}/>
-            </div>
-            {error && <p style={{ color:'crimson' }}>{error}</p>}
-            <button type="submit" disabled={loading}>{loading ? 'Ingresando...' : 'Entrar'}</button>
-          </form>
-        </div>
-      )}
+      <hr />
+      <button onClick={() => window.location.assign('/register')}>
+        Crear usuario
+      </button>
     </div>
-  )
+  );
 }

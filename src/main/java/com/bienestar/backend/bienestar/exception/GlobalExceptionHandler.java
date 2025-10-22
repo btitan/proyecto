@@ -13,36 +13,38 @@ import java.util.Map;
 @ControllerAdvice
 public class GlobalExceptionHandler {
 
-    // Maneja endpoints no encontrados (404)
-    @ExceptionHandler(NoHandlerFoundException.class)
-    public ResponseEntity<Map<String, Object>> handleNotFound(NoHandlerFoundException ex) {
-        Map<String, Object> error = new HashMap<>();
-        error.put("timestamp", LocalDateTime.now());
-        error.put("status", HttpStatus.NOT_FOUND.value());
-        error.put("error", "Endpoint no encontrado");
-        error.put("path", ex.getRequestURL());
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
-    }
+  // 404 - endpoint no encontrado (requiere props que indico abajo)
+  @ExceptionHandler(NoHandlerFoundException.class)
+  public ResponseEntity<Map<String, Object>> handleNotFound(NoHandlerFoundException ex) {
+    Map<String, Object> error = new HashMap<>();
+    error.put("timestamp", LocalDateTime.now());
+    error.put("status", HttpStatus.NOT_FOUND.value());
+    error.put("error", "Endpoint no encontrado");
+    error.put("path", ex.getRequestURL());
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
+  }
 
-    // Maneja excepciones personalizadas ResourceNotFoundException
-    @ExceptionHandler(ResourceNotFoundException.class)
-    public ResponseEntity<Map<String, Object>> handleResourceNotFound(ResourceNotFoundException ex) {
-        Map<String, Object> error = new HashMap<>();
-        error.put("timestamp", LocalDateTime.now());
-        error.put("status", HttpStatus.NOT_FOUND.value());
-        error.put("error", ex.getMessage());
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
-    }
+  // 404 - recurso propio no encontrado
+  @ExceptionHandler(ResourceNotFoundException.class)
+  public ResponseEntity<Map<String, Object>> handleResourceNotFound(ResourceNotFoundException ex) {
+    Map<String, Object> error = new HashMap<>();
+    error.put("timestamp", LocalDateTime.now());
+    error.put("status", HttpStatus.NOT_FOUND.value());
+    error.put("error", ex.getMessage());
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
+  }
 
-    // Maneja cualquier otra excepción no controlada (500)
-    @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, Object>> handleGenericException(Exception ex) {
-        Map<String, Object> error = new HashMap<>();
-        error.put("timestamp", LocalDateTime.now());
-        error.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
-        error.put("error", "Error interno del servidor");
-        error.put("message", ex.getMessage());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
-    }
+  // 500 - cualquier otra excepción no controlada (SOLO UNO)
+  @ExceptionHandler(Exception.class)
+  public ResponseEntity<Map<String, Object>> handleGenericException(Exception ex) {
+    ex.printStackTrace(); // deja el stack en consola para depurar
+    Map<String, Object> error = new HashMap<>();
+    error.put("timestamp", LocalDateTime.now());
+    error.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
+    error.put("error", "Error interno del servidor");
+    error.put("message", ex.getClass().getSimpleName() + ": " + String.valueOf(ex.getMessage()));
+    return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
+  }
 }
+
 

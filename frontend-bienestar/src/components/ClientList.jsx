@@ -8,7 +8,7 @@ export default function ClientList() {
   const fetchClientes = async () => {
     setLoading(true); setError(null);
     try {
-      const res = await fetch('/api/clientes');
+      const res = await fetch('/api/clientes/registro');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setClientes(await res.json());
     } catch (err) { setError(err.message) }
